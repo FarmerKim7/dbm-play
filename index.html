@@ -2,21 +2,24 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="robots" content="noindex, nofollow">
 <title>DBM 미리 해보기</title>
 <link rel="icon" href="index.icon.png">
 <style>
 html,body{margin:0;height:100%;background:#0c0f16;color:#fff;overflow:hidden;font:600 16px/1.5 system-ui,sans-serif}
 canvas{display:block;outline:none;touch-action:none}
-#load,#turn{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:#0c0f16;padding:16px}
+#load,#turn,#note{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:#0c0f16;padding:16px}
 #load b{font-size:48px;font-style:italic;font-weight:900;line-height:1;border-bottom:5px solid #e0332f;padding:0 14px 8px}
 form{display:flex;gap:8px}[hidden]{display:none!important}
 input,button{height:48px;box-sizing:border-box;font:inherit;border:0;border-radius:0}
 input{width:170px;padding:0 14px;background:#e8ebf2;color:#0c0f16}
 button{padding:0 20px;background:#efb040;color:#14100a}button:disabled{opacity:.5}
 #bar{width:min(420px,70vw);height:10px;background:#2a3040}#fill{height:100%;width:0;background:#e0332f}
-#turn{display:none;z-index:9}#turn p{margin:0}#turn .big{font-size:22px}
+#turn{display:none;z-index:9}#turn p,#note p{margin:0}.big{font-size:22px}
+#note{z-index:10}#note p{max-width:560px}#note a{color:#efb040}#note small{color:#9aa3b5;font-weight:400}
+/* 아이폰은 16px보다 작은 글 칸을 누르면 화면을 키운다. 게임의 이름 칸이 쓰는 숨은 칸도 여기에 든다. */
+body>input,body>textarea,.ime{font-size:16px!important}
 @media (orientation:portrait) and (pointer:coarse){#turn.on{display:flex}}
 </style>
 </head>
@@ -24,19 +27,55 @@ button{padding:0 20px;background:#efb040;color:#14100a}button:disabled{opacity:.
 <canvas id="canvas"></canvas>
 <div id="load"><b>DBM</b>
 <form id="ask"><input id="pw" type="password" inputmode="numeric" autocomplete="current-password" aria-label="비밀번호" placeholder="비밀번호"><button id="open">열기</button></form>
-<div id="bar" hidden><div id="fill"></div></div><span id="say" role="status">받은 비밀번호를 넣어 주세요</span></div>
+<div id="bar" hidden><div id="fill"></div></div><span id="say" role="status">받은 비밀번호를 넣어 주세요</span><span id="wait"></span></div>
+<div id="note" role="alertdialog" aria-labelledby="what" hidden><p class="big" id="what"></p><p id="why"></p><button id="again"></button><small id="more"></small></div>
 <div id="turn"><p class="big">휴대폰을 가로로 돌려 주세요</p><p>그대로면 "세로 방향 고정"을 꺼 주세요.</p><button id="go">세로로 그냥 하기</button></div>
 <script src="index.js"></script>
 <script>
 {
-  const SALT = 'oGxTplHZCje/V5IjVje0ZA==', ROUNDS = 1000000, LISTS = {"index.wasm":["engine0.bin"],"index.pck":["game0.bin","game1.bin","game2.bin","game3.bin","game4.bin"]}, SIZES = {"index.wasm":32012415,"index.pck":49557228};
+  const HOME = 'https://farmerkim7.github.io/dbm-play/', QUIET = 15000;
+  const SALT = 'qiCS9m6rO40AIt7gamDXGA==', ROUNDS = 1000000, LISTS = {"index.wasm":["engine0.bin"],"index.pck":["game0.bin","game1.bin","game2.bin","game3.bin","game4.bin"]}, SIZES = {"index.wasm":32012415,"index.pck":49656924}, BYTES = 59277299;
   const $ = id => document.getElementById(id), bytes = s => new TextEncoder().encode(s);
   const say = $('say'), fill = $('fill'), real = window.fetch.bind(window);
-  let key;
+  let key, asked, had = 0;
+  // 큰 글, 설명, 단추를 띄운다. 단추를 누르면 끝난다. 단추가 없으면 그대로 둔다.
+  const note = (what, why, again, more = '') => new Promise(done => {
+    $('what').textContent = what; $('why').textContent = why; $('more').textContent = more;
+    $('again').textContent = again; $('again').hidden = !again; $('note').hidden = false;
+    $('again').onclick = () => { $('note').hidden = true; done(); };
+  });
+  const reopen = () => location.reload();
+  const show = () => {
+    if ($('bar').hidden) return;
+    const p = Math.min(100, Math.floor(had / BYTES * 100));
+    fill.style.width = p + '%'; say.textContent = p < 100 ? `게임을 받는 중입니다 ${p}%` : '거의 다 됐습니다';
+  };
+  // 한 조각을 받는다. QUIET 동안 아무것도 오지 않으면 끊는다.
+  const once = async name => {
+    const stop = new AbortController(); let timer; const wake = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), QUIET); };
+    const parts = []; let size = 0;
+    try {
+      wake();
+      const r = await real(name + '?v=' + encodeURIComponent(SALT), {signal: stop.signal});
+      if (!r.ok) throw new Error(name + ' ' + r.status);
+      const from = r.body.getReader();
+      for (;;) { const {done, value} = await from.read(); if (done) break; wake(); parts.push(value); size += value.length; had += value.length; show(); }
+      const all = new Uint8Array(size); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; }
+      return all;
+    } catch (e) { had -= size; show(); stop.abort(); throw e; } finally { clearTimeout(timer); }
+  };
+  // 끊기면 한 번은 말없이 다시 받고, 또 안 되거나 멈춰 있으면 묻는다. 받아 둔 조각은 그대로 쓴다.
   const get = async name => {
-    for (let tries = 0; ; tries++) {
-      try { const r = await real(name); if (!r.ok) throw new Error(name + ' ' + r.status); return new Uint8Array(await r.arrayBuffer()); }
-      catch (e) { if (tries === 2) throw e; }
+    for (let tries = 1; ; tries++) {
+      try { return await once(name); }
+      catch (e) {
+        console.warn(e);
+        if (tries % 2 && e.name !== 'AbortError') continue;
+        if ($('bar').hidden) throw e;
+        // 두 파일을 함께 받으므로 둘 다 멈춰도 한 번만 묻는다.
+        await (asked ??= note('받다가 멈췄습니다', '인터넷 연결을 보고 다시 받아 주세요. 받은 데부터 이어집니다.', '다시 받기').then(() => { asked = null; }));
+        tries = 0;
+      }
     }
   };
   const open = async name => {
@@ -52,15 +91,25 @@ button{padding:0 20px;background:#efb040;color:#14100a}button:disabled{opacity:.
     if (name === 'index.wasm') body = body.pipeThrough(new DecompressionStream('gzip'));
     return new Response(body, {headers: {'Content-Type': name === 'index.wasm' ? 'application/wasm' : 'application/octet-stream'}});
   };
-  const fail = e => { console.error(e); say.textContent = '열지 못했습니다. 새로고침해 주세요. (' + (e && e.message || e) + ')'; };
+  const fail = async e => { console.error(e); await note('게임을 열지 못했습니다', '다시 열어도 안 되면 아래의 글을 알려 주세요.', '다시 열기', String(e && e.message || e)); reopen(); };
+  // 엔진의 영어 알림 대신 우리 글을 띄운다. 창에서 먼저 받아 엔진까지 가지 않게 한다.
+  addEventListener('webglcontextlost', async e => {
+    e.stopImmediatePropagation(); e.preventDefault();
+    await note('화면이 끊겼습니다', '저장한 것은 그대로 있습니다. 하던 경기만 처음부터 다시 합니다.', '다시 열기'); reopen();
+  }, true);
   const start = () => {
-    $('ask').hidden = true; $('bar').hidden = false; $('turn').classList.add('on'); say.textContent = '게임을 불러오는 중입니다';
+    $('ask').hidden = true; $('bar').hidden = false; $('turn').classList.add('on'); show(); $('wait').textContent = `처음 여는 데 와이파이로 1분쯤 걸립니다 (약 ${Math.ceil(BYTES / 5e6) * 5}MB)`;
     const missing = Engine.getMissingFeatures({threads: false});
     if (missing.length) return fail(missing.join(', '));
-    new Engine({args: [], canvasResizePolicy: 2, executable: 'index', experimentalVK: true, fileSizes: SIZES, focusCanvas: true, gdextensionLibs: []}).startGame({onProgress(now, all) {
-      if (all > 0) { const p = Math.min(100, Math.round(now / all * 100)); fill.style.width = p + '%'; say.textContent = p < 100 ? `게임을 불러오는 중입니다 ${p}%` : '거의 다 됐습니다'; }
-    }}).then(() => $('load').remove(), fail);
+    new Engine({args: [], canvasResizePolicy: 2, executable: 'index', experimentalVK: true, fileSizes: SIZES, focusCanvas: true, gdextensionLibs: []}).startGame({}).then(() => $('load').remove(), fail);
   };
+  if (location.protocol === 'file:') {
+    $('load').hidden = true;
+    note('이 파일로는 열 수 없습니다', '아래의 주소로 열어 주세요.', '');
+    const to = document.createElement('a'); to.href = to.textContent = HOME; $('why').append(document.createElement('br'), to);
+  } else if (!window.Engine) fail('index.js');
+  // 새 판을 올린 뒤에도 브라우저가 옛 여는 화면을 기억하고 있으면 맞는 비밀번호도 틀렸다고 나온다. 그때를 가려낸다.
+  const old = async () => { try { return !(await (await real(location.pathname, {cache: 'reload'})).text()).includes(SALT); } catch { return false; } };
   $('go').onclick = () => $('turn').classList.remove('on');
   $('ask').onsubmit = async e => {
     e.preventDefault(); $('open').disabled = true; say.textContent = '확인하는 중입니다';
@@ -69,6 +118,7 @@ button{padding:0 20px;background:#efb040;color:#14100a}button:disabled{opacity:.
       key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(SALT), c => c.charCodeAt(0)), iterations: ROUNDS}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
       await open('check.bin'); $('pw').blur(); start();
     } catch (err) {
+      if (err.name === 'OperationError' && await old()) { await note('새 판이 나왔습니다', '다시 열고 비밀번호를 넣어 주세요.', '다시 열기'); return reopen(); }
       $('open').disabled = false; $('pw').select();
       say.textContent = err.name === 'OperationError' ? '비밀번호가 맞지 않습니다' : '확인하지 못했습니다. 인터넷 연결을 보고 다시 눌러 주세요';
     }
