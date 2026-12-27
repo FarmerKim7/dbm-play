@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<title>DBM 미리 해보기</title>
+<link rel="icon" href="index.icon.png">
+<style>
+html,body{margin:0;height:100%;background:#0c0f16;color:#fff;overflow:hidden;font:600 16px/1.5 system-ui,sans-serif}
+canvas{display:block;outline:none;touch-action:none}
+#load,#turn{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:#0c0f16;padding:16px}
+#load b{font-size:48px;font-style:italic;font-weight:900;line-height:1;border-bottom:5px solid #e0332f;padding:0 14px 8px}
+form{display:flex;gap:8px}[hidden]{display:none!important}
+input,button{height:48px;box-sizing:border-box;font:inherit;border:0;border-radius:0}
+input{width:170px;padding:0 14px;background:#e8ebf2;color:#0c0f16}
+button{padding:0 20px;background:#efb040;color:#14100a}button:disabled{opacity:.5}
+#bar{width:min(420px,70vw);height:10px;background:#2a3040}#fill{height:100%;width:0;background:#e0332f}
+#turn{display:none;z-index:9}#turn p{margin:0}#turn .big{font-size:22px}
+@media (orientation:portrait) and (pointer:coarse){#turn.on{display:flex}}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="load"><b>DBM</b>
+<form id="ask"><input id="pw" type="password" inputmode="numeric" autocomplete="current-password" aria-label="비밀번호" placeholder="비밀번호"><button id="open">열기</button></form>
+<div id="bar" hidden><div id="fill"></div></div><span id="say" role="status">받은 비밀번호를 넣어 주세요</span></div>
+<div id="turn"><p class="big">휴대폰을 가로로 돌려 주세요</p><p>그대로면 "세로 방향 고정"을 꺼 주세요.</p><button id="go">세로로 그냥 하기</button></div>
+<script src="index.js"></script>
+<script>
+{
+  const SALT = 'oGxTplHZCje/V5IjVje0ZA==', ROUNDS = 1000000, LISTS = {"index.wasm":["engine0.bin"],"index.pck":["game0.bin","game1.bin","game2.bin","game3.bin","game4.bin"]}, SIZES = {"index.wasm":32012415,"index.pck":49557228};
+  const $ = id => document.getElementById(id), bytes = s => new TextEncoder().encode(s);
+  const say = $('say'), fill = $('fill'), real = window.fetch.bind(window);
+  let key;
+  const get = async name => {
+    for (let tries = 0; ; tries++) {
+      try { const r = await real(name); if (!r.ok) throw new Error(name + ' ' + r.status); return new Uint8Array(await r.arrayBuffer()); }
+      catch (e) { if (tries === 2) throw e; }
+    }
+  };
+  const open = async name => {
+    const d = await get(name);
+    return new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: d.subarray(0, 12), additionalData: bytes(name)}, key, d.subarray(12)));
+  };
+  const joined = names => { let i = 0; return new ReadableStream({async pull(out) { if (i === names.length) out.close(); else out.enqueue(await open(names[i++])); }}, {highWaterMark: 0}); };
+  // 엔진이 찾는 두 파일은 잠긴 조각을 풀어 이어 붙여 준다.
+  window.fetch = async (what, how) => {
+    const name = String(what.url || what).split('?')[0].split('/').pop();
+    if (!LISTS[name]) return real(what, how);
+    let body = joined(LISTS[name]);
+    if (name === 'index.wasm') body = body.pipeThrough(new DecompressionStream('gzip'));
+    return new Response(body, {headers: {'Content-Type': name === 'index.wasm' ? 'application/wasm' : 'application/octet-stream'}});
+  };
+  const fail = e => { console.error(e); say.textContent = '열지 못했습니다. 새로고침해 주세요. (' + (e && e.message || e) + ')'; };
+  const start = () => {
+    $('ask').hidden = true; $('bar').hidden = false; $('turn').classList.add('on'); say.textContent = '게임을 불러오는 중입니다';
+    const missing = Engine.getMissingFeatures({threads: false});
+    if (missing.length) return fail(missing.join(', '));
+    new Engine({args: [], canvasResizePolicy: 2, executable: 'index', experimentalVK: true, fileSizes: SIZES, focusCanvas: true, gdextensionLibs: []}).startGame({onProgress(now, all) {
+      if (all > 0) { const p = Math.min(100, Math.round(now / all * 100)); fill.style.width = p + '%'; say.textContent = p < 100 ? `게임을 불러오는 중입니다 ${p}%` : '거의 다 됐습니다'; }
+    }}).then(() => $('load').remove(), fail);
+  };
+  $('go').onclick = () => $('turn').classList.remove('on');
+  $('ask').onsubmit = async e => {
+    e.preventDefault(); $('open').disabled = true; say.textContent = '확인하는 중입니다';
+    try {
+      const base = await crypto.subtle.importKey('raw', bytes($('pw').value.trim()), 'PBKDF2', false, ['deriveKey']);
+      key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt: Uint8Array.from(atob(SALT), c => c.charCodeAt(0)), iterations: ROUNDS}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+      await open('check.bin'); $('pw').blur(); start();
+    } catch (err) {
+      $('open').disabled = false; $('pw').select();
+      say.textContent = err.name === 'OperationError' ? '비밀번호가 맞지 않습니다' : '확인하지 못했습니다. 인터넷 연결을 보고 다시 눌러 주세요';
+    }
+  };
+}
+</script>
+</body>
+</html>
